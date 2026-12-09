@@ -568,25 +568,19 @@
       };
 
       console.log("PAYLOAD:", payload);
-
       const serialized = JSON.stringify(payload);
-
-      if (tg && typeof tg.sendData === "function" && tg.initData) {
-        tg.sendData(serialized);
-        return;
-      }
 
       if (tg && typeof tg.sendData === "function") {
         try {
           tg.sendData(serialized);
           return;
         } catch (err) {
-          console.warn("sendData warning outside Telegram container:", err);
+          console.warn("sendData warning:", err);
         }
       }
 
       showNotice(
-        "Данные собраны, но страница открыта вне Telegram WebApp — отправка в бота сработает при открытии из кнопки в чате с ботом."
+        "Данные собраны, но страница открыта вне кнопки Mini App в клавиатуре бота — отправка в бота сработает при открытии с кнопки «🚀 Записаться в Mini App» внизу чата."
       );
     }
 
