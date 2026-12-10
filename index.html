@@ -579,10 +579,12 @@
     <div class="shop-meta">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
         <h1 id="shop-name-title">Онлайн-запись</h1>
-        <span class="sync-pill" id="sync-pill">
-          <span class="sync-dot syncing" id="sync-dot"></span>
-          <span id="sync-text">Синхронизация</span>
-        </span>
+        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+          <button type="button" class="sync-pill" id="refresh-sync-btn" title="Обновить данные и слоты" style="cursor:pointer;">
+            <span class="sync-dot syncing" id="sync-dot"></span>
+            <span id="sync-text">Синхронизация</span>
+          </button>
+        </div>
       </div>
       <p id="shop-subtitle">Выберите услугу, мастера, дату и удобное время</p>
       <div class="shop-subline" id="shop-subline"></div>
@@ -870,15 +872,8 @@
       return `${hh}:${mm}`;
     }
 
-    function filterPastSlotsForDate(slots, dateValue) {
-      const dateObj = datesList.find((d) => d.value === dateValue);
-      const clean = Array.isArray(slots) ? slots.slice() : [];
-      if (!dateObj || !dateObj.isToday) {
-        return clean;
-      }
-      const now = new Date();
-      const currentMinutes = now.getHours() * 60 + now.getMinutes();
-      return clean.filter((t) => parseSlotMinutes(t) > currentMinutes);
+    function normalizeSlotsForDate(slots) {
+      return Array.isArray(slots) ? slots.filter(Boolean) : [];
     }
 
     function formatPhoneMask(rawValue) {
@@ -1029,7 +1024,7 @@
     }
 
     const datesList = getUpcomingDates(7);
-    const initialSlots = filterPastSlotsForDate(FALLBACK_DATA.fallbackSlots, datesList[0].value);
+    const initialSlots = normalizeSlotsForDate(FALLBACK_DATA.fallbackSlots);
 
     const state = {
       service_key: FALLBACK_DATA.services[0].key,
@@ -1079,34 +1074,53 @@
       } catch (_) {}
     }
 
+    function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      return fetch(url, Object.assign({}, options, { signal: controller.signal })).finally(() => {
+        clearTimeout(timer);
+      });
+    }
+
+    let configInFlightPromise = null;
+
     async function fetchRemoteConfig(silent = false) {
+      if (configInFlightPromise) {
+        return configInFlightPromise;
+      }
       const apiBase = getApiBase();
       if (!silent) {
         setSyncStatus("syncing", "Обновление...");
       }
-      try {
-        const res = await fetch(`${apiBase}/api/config`, {
-          method: "GET",
-          headers: { "Accept": "application/json" }
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        saveCachedConfig(data);
-        applyConfigData(normalizeConfigPayload(data), true);
-        setSyncStatus("ok", "Актуально");
-        await fetchRemoteSlots(true);
-      } catch (err) {
-        console.warn("Config fetch fallback:", err);
-        setSyncStatus("offline", "Кэш / оффлайн");
-        if (!silent) {
-          state.slots = filterPastSlotsForDate(FALLBACK_DATA.fallbackSlots, state.date);
-          if (!state.slots.includes(state.time)) {
-            state.time = state.slots[0] || "";
+      configInFlightPromise = (async () => {
+        try {
+          const res = await fetchWithTimeout(`${apiBase}/api/config?_t=${Date.now()}`, {
+            method: "GET",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          }, 8000);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          saveCachedConfig(data);
+          applyConfigData(normalizeConfigPayload(data), true);
+          setSyncStatus("ok", "Обновить • OK");
+          await fetchRemoteSlots(true);
+        } catch (err) {
+          console.warn("Config fetch fallback:", err);
+          setSyncStatus("offline", "Кэш • Обновить");
+          if (!silent) {
+            state.slots = normalizeSlotsForDate(FALLBACK_DATA.fallbackSlots);
+            if (!state.slots.includes(state.time)) {
+              state.time = state.slots[0] || "";
+            }
+            renderTimes();
+            updateSummary();
           }
-          renderTimes();
-          updateSummary();
+        } finally {
+          configInFlightPromise = null;
         }
-      }
+      })();
+      return configInFlightPromise;
     }
 
     async function fetchRemoteSlots(silent = false) {
@@ -1124,15 +1138,17 @@
       try {
         const params = new URLSearchParams({
           master_key: mst.key,
-          date: state.date
+          date: state.date,
+          _t: String(Date.now())
         });
         if (srv?.key) {
           params.set("service_key", srv.key);
         }
-        const res = await fetch(`${apiBase}/api/slots?${params.toString()}`, {
+        const res = await fetchWithTimeout(`${apiBase}/api/slots?${params.toString()}`, {
           method: "GET",
+          cache: "no-store",
           headers: { "Accept": "application/json" }
-        });
+        }, 8000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (seq !== state.slotsRequestSeq) return;
@@ -1141,24 +1157,22 @@
         const rawSlots = Array.isArray(data.slots)
           ? data.slots.map((item) => (typeof item === "string" ? item : (item?.time || item?.slot || "")))
           : [];
-        const filtered = isWorking ? filterPastSlotsForDate(rawSlots.filter(Boolean), state.date) : [];
+        const normalized = isWorking ? normalizeSlotsForDate(rawSlots) : [];
 
         state.isWorkingDay = isWorking;
-        state.slots = filtered;
-        if (!state.slots.includes(state.time)) {
-          state.time = state.slots[0] || "";
-        }
+        state.slots = normalized;
+        state.time = state.slots.includes(state.time) ? state.time : (state.slots[0] || "");
         appData.apiConnected = true;
-        setSyncStatus("ok", "Актуально");
+        setSyncStatus("ok", "Обновить • OK");
       } catch (err) {
         if (seq !== state.slotsRequestSeq) return;
         console.warn("Slots fetch fallback:", err);
         state.isWorkingDay = true;
-        state.slots = filterPastSlotsForDate(FALLBACK_DATA.fallbackSlots, state.date);
+        state.slots = normalizeSlotsForDate(FALLBACK_DATA.fallbackSlots);
         if (!state.slots.includes(state.time)) {
           state.time = state.slots[0] || "";
         }
-        setSyncStatus("offline", "Кэш / оффлайн");
+        setSyncStatus("offline", "Кэш • Обновить");
       } finally {
         if (seq === state.slotsRequestSeq) {
           state.loadingSlots = false;
@@ -1166,6 +1180,11 @@
           updateSummary();
         }
       }
+    }
+
+    async function forceSyncAll() {
+      hapticSelect();
+      await fetchRemoteConfig(false);
     }
 
     function loadSavedDraft() {
@@ -1470,10 +1489,11 @@
 
         el.addEventListener("click", () => {
           state.date = d.value;
+          state.time = "";
           hapticSelect();
           renderDates();
           updateSummary();
-          fetchRemoteSlots(false);
+          fetchRemoteSlots(true);
         });
         box.appendChild(el);
       });
@@ -1804,11 +1824,25 @@
     renderTimes();
     renderQuickTags();
     updateSummary();
-    fetchRemoteConfig(false);
+    document.getElementById("refresh-sync-btn")?.addEventListener("click", forceSyncAll);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        fetchRemoteConfig(true);
+      }
+    });
+
+    window.addEventListener("focus", () => {
+      fetchRemoteConfig(true);
+    });
+
+    fetchRemoteConfig(true);
 
     setInterval(() => {
-      fetchRemoteConfig(true);
-    }, 30000);
+      if (document.visibilityState === "visible") {
+        fetchRemoteConfig(true);
+      }
+    }, 60000);
   </script>
 </body>
 </html>
