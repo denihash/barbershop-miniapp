@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Запись в барбершоп</title>
+  <title>Онлайн-запись</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
@@ -180,6 +180,12 @@
 
     .summary-label {
       color: var(--hint);
+      flex-shrink: 0;
+    }
+
+    .summary-value {
+      text-align: right;
+      word-break: break-word;
     }
 
     .empty-hint {
@@ -190,12 +196,12 @@
 
     .status-box {
       margin-top: 12px;
-      padding: 10px 12px;
+      padding: 12px 14px;
       border-radius: 10px;
       background: var(--sec-bg);
-      border: 1px solid var(--border);
-      font-size: 12px;
-      color: var(--hint);
+      border: 1px solid var(--btn);
+      font-size: 13px;
+      color: var(--text);
       word-break: break-word;
       display: none;
     }
@@ -213,7 +219,12 @@
       cursor: pointer;
     }
 
-    .submit-btn:active {
+    .submit-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .submit-btn:active:not(:disabled) {
       opacity: 0.9;
     }
 
@@ -237,8 +248,8 @@
 </head>
 <body>
   <div class="header">
-    <h1>Онлайн-запись в барбершоп</h1>
-    <p>Выберите услугу, мастера, дату и удобное время</p>
+    <h1 id="shop-title">Онлайн-запись</h1>
+    <p>Выберите услугу, специалиста, дату и свободное время</p>
   </div>
 
   <div class="section">
@@ -247,7 +258,7 @@
   </div>
 
   <div class="section">
-    <div class="section-title">Мастер</div>
+    <div class="section-title">Специалист</div>
     <div class="card-list" id="masters-list"></div>
   </div>
 
@@ -257,10 +268,10 @@
   </div>
 
   <div class="section">
-    <div class="section-title">Доступное время</div>
+    <div class="section-title">Свободное время</div>
     <div class="horizontal-scroll" id="times-list"></div>
     <div class="empty-hint hidden" id="no-times-hint">
-      На выбранную дату все слоты уже прошли. Выберите ближайший следующий день.
+      На выбранную дату свободных окон нет. Выберите другой день или специалиста.
     </div>
   </div>
 
@@ -269,7 +280,7 @@
     <div class="form-group">
       <input type="text" class="form-input" id="client-name" placeholder="Ваше имя" autocomplete="name" />
       <input type="tel" class="form-input" id="client-phone" placeholder="Номер телефона (+7 ...)" autocomplete="tel" />
-      <input type="text" class="form-input" id="client-comment" placeholder="Комментарий (пожелания к стрижке, необязательно)" />
+      <input type="text" class="form-input" id="client-comment" placeholder="Комментарий или пожелания (необязательно)" />
     </div>
   </div>
 
@@ -294,7 +305,13 @@
       }
     }
 
-    const CONFIG = {
+    // Если HTML открыт с того же домена, что и бот, API_BASE = "".
+    // Если HTML на GitHub Pages, можно передать ?api=https://your-bot-domain.com в URL Mini App.
+    const urlParams = new URLSearchParams(window.location.search);
+    const API_BASE = (urlParams.get("api") || "").replace(/\/$/, "");
+
+    let CONFIG = {
+      shop_name: "Онлайн-запись",
       services: [
         { key: "cut", name: "Мужская стрижка", desc: "Мытьё головы, стрижка, укладка • 60 мин", price: "1 500 ₽" },
         { key: "beard", name: "Оформление бороды", desc: "Машинка, опасная бритва, уход • 45 мин", price: "1 000 ₽" },
@@ -305,7 +322,7 @@
         { key: "m2", name: "Тимур (Барбер)", spec: "Стрижки и оформление бороды" },
         { key: "m3", name: "Ислам (Старший мастер)", spec: "Королевское бритьё и фейд" }
       ],
-      times: [
+      fallback_times: [
         "10:00", "10:30", "11:00", "11:30",
         "12:00", "12:30", "13:00", "13:30",
         "14:00", "14:30", "15:00", "15:30",
@@ -314,7 +331,7 @@
       ]
     };
 
-    const STORAGE_KEY = "barbershop_client_draft_v1";
+    const STORAGE_KEY = "barbershop_client_draft_v2";
 
     function formatDateRu(dateObj) {
       const dd = String(dateObj.getDate()).padStart(2, "0");
@@ -344,24 +361,25 @@
       return Number(parts[0]) * 60 + Number(parts[1]);
     }
 
-    function getAvailableTimesForDate(dateValue) {
+    function getFallbackTimesForDate(dateValue) {
       const dateObj = datesList.find((d) => d.value === dateValue);
       if (!dateObj || !dateObj.isToday) {
-        return CONFIG.times.slice();
+        return CONFIG.fallback_times.slice();
       }
       const now = new Date();
       const currentMinutes = now.getHours() * 60 + now.getMinutes();
-      return CONFIG.times.filter((t) => parseSlotMinutes(t) > currentMinutes);
+      return CONFIG.fallback_times.filter((t) => parseSlotMinutes(t) > currentMinutes);
     }
 
     const datesList = getUpcomingDates(7);
-    const initialTimes = getAvailableTimesForDate(datesList[0].value);
 
     const state = {
       service_key: CONFIG.services[0].key,
       master_key: CONFIG.masters[0].key,
       date: datesList[0].value,
-      time: initialTimes[0] || ""
+      time: "",
+      available_times: [],
+      is_loading_slots: false
     };
 
     function loadSavedDraft() {
@@ -415,11 +433,21 @@
       alert(message);
     }
 
-    function syncSelectedTimeForCurrentDate() {
-      const available = getAvailableTimesForDate(state.date);
-      if (!available.includes(state.time)) {
-        state.time = available[0] || "";
-      }
+    function createSummaryRow(labelText, valueText) {
+      const row = document.createElement("div");
+      row.className = "summary-row";
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "summary-label";
+      labelEl.textContent = labelText;
+
+      const valueEl = document.createElement("span");
+      valueEl.className = "summary-value";
+      valueEl.textContent = valueText;
+
+      row.appendChild(labelEl);
+      row.appendChild(valueEl);
+      return row;
     }
 
     function updateSummary() {
@@ -432,34 +460,51 @@
       const phone = document.getElementById("client-phone")?.value.trim() || "—";
       const comment = document.getElementById("client-comment")?.value.trim() || "";
 
-      summaryBox.innerHTML = `
-        <div class="summary-row"><span class="summary-label">Услуга:</span><span>${srv.name}</span></div>
-        <div class="summary-row"><span class="summary-label">Мастер:</span><span>${master.name}</span></div>
-        <div class="summary-row"><span class="summary-label">Дата и время:</span><span>${state.date} • ${state.time || "нет доступных слотов"}</span></div>
-        <div class="summary-row"><span class="summary-label">Клиент:</span><span>${name} (${phone})</span></div>
-        ${comment ? `<div class="summary-row"><span class="summary-label">Комментарий:</span><span>${comment}</span></div>` : ""}
-        <div class="summary-row"><span class="summary-label">Стоимость:</span><span>${srv.price}</span></div>
-      `;
+      summaryBox.textContent = "";
+      summaryBox.appendChild(createSummaryRow("Услуга:", srv ? srv.name : "—"));
+      summaryBox.appendChild(createSummaryRow("Специалист:", master ? master.name : "—"));
+      summaryBox.appendChild(
+        createSummaryRow("Дата и время:", `${state.date} • ${state.time || "нет доступных слотов"}`)
+      );
+      summaryBox.appendChild(createSummaryRow("Клиент:", `${name} (${phone})`));
+      if (comment) {
+        summaryBox.appendChild(createSummaryRow("Комментарий:", comment));
+      }
+      summaryBox.appendChild(createSummaryRow("Стоимость:", srv ? srv.price : "—"));
     }
 
     function renderServices() {
       const box = document.getElementById("services-list");
       if (!box) return;
-      box.innerHTML = "";
+      box.textContent = "";
 
       CONFIG.services.forEach((srv) => {
         const el = document.createElement("div");
         el.className = "card" + (state.service_key === srv.key ? " active" : "");
-        el.innerHTML = `
-          <div class="card-info">
-            <b>${srv.name}</b>
-            <p>${srv.desc}</p>
-          </div>
-          <div class="card-price">${srv.price}</div>
-        `;
-        el.addEventListener("click", () => {
+
+        const info = document.createElement("div");
+        info.className = "card-info";
+
+        const title = document.createElement("b");
+        title.textContent = srv.name;
+
+        const desc = document.createElement("p");
+        desc.textContent = srv.desc || "";
+
+        info.appendChild(title);
+        info.appendChild(desc);
+
+        const price = document.createElement("div");
+        price.className = "card-price";
+        price.textContent = srv.price || "";
+
+        el.appendChild(info);
+        el.appendChild(price);
+
+        el.addEventListener("click", async () => {
           state.service_key = srv.key;
           renderServices();
+          await fetchAvailableSlots();
           updateSummary();
         });
         box.appendChild(el);
@@ -469,20 +514,29 @@
     function renderMasters() {
       const box = document.getElementById("masters-list");
       if (!box) return;
-      box.innerHTML = "";
+      box.textContent = "";
 
       CONFIG.masters.forEach((m) => {
         const el = document.createElement("div");
         el.className = "card" + (state.master_key === m.key ? " active" : "");
-        el.innerHTML = `
-          <div class="card-info">
-            <b>${m.name}</b>
-            <p>${m.spec}</p>
-          </div>
-        `;
-        el.addEventListener("click", () => {
+
+        const info = document.createElement("div");
+        info.className = "card-info";
+
+        const title = document.createElement("b");
+        title.textContent = m.name;
+
+        const spec = document.createElement("p");
+        spec.textContent = m.spec || "";
+
+        info.appendChild(title);
+        info.appendChild(spec);
+        el.appendChild(info);
+
+        el.addEventListener("click", async () => {
           state.master_key = m.key;
           renderMasters();
+          await fetchAvailableSlots();
           updateSummary();
         });
         box.appendChild(el);
@@ -492,17 +546,16 @@
     function renderDates() {
       const box = document.getElementById("dates-list");
       if (!box) return;
-      box.innerHTML = "";
+      box.textContent = "";
 
       datesList.forEach((d) => {
         const el = document.createElement("div");
         el.className = "chip" + (state.date === d.value ? " active" : "");
         el.textContent = d.label;
-        el.addEventListener("click", () => {
+        el.addEventListener("click", async () => {
           state.date = d.value;
-          syncSelectedTimeForCurrentDate();
           renderDates();
-          renderTimes();
+          await fetchAvailableSlots();
           updateSummary();
         });
         box.appendChild(el);
@@ -513,9 +566,18 @@
       const box = document.getElementById("times-list");
       const emptyHint = document.getElementById("no-times-hint");
       if (!box) return;
-      box.innerHTML = "";
+      box.textContent = "";
 
-      const availableTimes = getAvailableTimesForDate(state.date);
+      if (state.is_loading_slots) {
+        if (emptyHint) emptyHint.classList.add("hidden");
+        const loadingChip = document.createElement("div");
+        loadingChip.className = "chip";
+        loadingChip.textContent = "Загрузка слотов...";
+        box.appendChild(loadingChip);
+        return;
+      }
+
+      const availableTimes = state.available_times;
       if (emptyHint) {
         emptyHint.classList.toggle("hidden", availableTimes.length > 0);
       }
@@ -533,12 +595,71 @@
       });
     }
 
-    function submitBooking() {
-      syncSelectedTimeForCurrentDate();
+    async function fetchRemoteConfig() {
+      try {
+        const resp = await fetch(`${API_BASE}/api/config`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.shop_name) {
+          CONFIG.shop_name = data.shop_name;
+          const titleEl = document.getElementById("shop-title");
+          if (titleEl) titleEl.textContent = data.shop_name;
+          document.title = data.shop_name;
+        }
+        if (Array.isArray(data.services) && data.services.length > 0) {
+          CONFIG.services = data.services;
+          if (!CONFIG.services.some((s) => s.key === state.service_key)) {
+            state.service_key = CONFIG.services[0].key;
+          }
+        }
+        if (Array.isArray(data.masters) && data.masters.length > 0) {
+          CONFIG.masters = data.masters;
+          if (!CONFIG.masters.some((m) => m.key === state.master_key)) {
+            state.master_key = CONFIG.masters[0].key;
+          }
+        }
+      } catch (_) {
+        // Работа в автономном режиме без API-сервера
+      }
+    }
 
+    async function fetchAvailableSlots() {
+      state.is_loading_slots = true;
+      renderTimes();
+
+      let loaded = false;
+      try {
+        const query = new URLSearchParams({
+          master_key: state.master_key,
+          date: state.date,
+          service_key: state.service_key
+        });
+        const resp = await fetch(`${API_BASE}/api/slots?${query.toString()}`);
+        if (resp.ok) {
+          const data = await resp.json();
+          state.available_times = Array.isArray(data.slots) ? data.slots : [];
+          loaded = true;
+        }
+      } catch (_) {}
+
+      if (!loaded) {
+        state.available_times = getFallbackTimesForDate(state.date);
+      }
+
+      if (!state.available_times.includes(state.time)) {
+        state.time = state.available_times[0] || "";
+      }
+
+      state.is_loading_slots = false;
+      renderTimes();
+      updateSummary();
+    }
+
+    async function submitBooking() {
       const nameEl = document.getElementById("client-name");
       const phoneEl = document.getElementById("client-phone");
       const commentEl = document.getElementById("client-comment");
+      const submitBtn = document.getElementById("submit-btn");
 
       const name = nameEl ? nameEl.value.trim() : "";
       const phone = phoneEl ? phoneEl.value.trim() : "";
@@ -556,8 +677,10 @@
 
       saveDraft();
 
+      const tgUser = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
       const payload = {
         action: "webapp_book",
+        user_id: tgUser ? tgUser.id : 0,
         service_key: state.service_key,
         master_key: state.master_key,
         date: state.date,
@@ -567,9 +690,47 @@
         comment: comment
       };
 
-      console.log("PAYLOAD:", payload);
-      const serialized = JSON.stringify(payload);
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Отправляем заявку...";
+      }
 
+      // 1. Сначала пробуем отправить через REST API бэкенда, чтобы получить мгновенный ответ прямо в интерфейсе
+      try {
+        const resp = await fetch(`${API_BASE}/api/book`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const result = await resp.json();
+        if (resp.ok && result.ok) {
+          showNotice("✅ " + (result.message || "Запись успешно создана!"));
+          await fetchAvailableSlots();
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Подтвердить запись";
+          }
+          return;
+        }
+        if (resp.status === 409 || resp.status === 400) {
+          showNotice("⚠️ " + (result.error || "Ошибка при записи."));
+          await fetchAvailableSlots();
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Подтвердить запись";
+          }
+          return;
+        }
+      } catch (_) {
+        // Если бэкенд недоступен (например, статический GitHub Pages без сервера), используем tg.sendData
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Подтвердить запись";
+      }
+
+      const serialized = JSON.stringify(payload);
       if (tg && typeof tg.sendData === "function") {
         try {
           tg.sendData(serialized);
@@ -580,7 +741,7 @@
       }
 
       showNotice(
-        "Данные собраны, но страница открыта вне кнопки Mini App в клавиатуре бота — отправка в бота сработает при открытии с кнопки «🚀 Записаться в Mini App» внизу чата."
+        "Данные собраны, но страница открыта без подключения к серверу и вне кнопки Mini App в чате с ботом."
       );
     }
 
@@ -607,21 +768,19 @@
       });
     });
 
-    loadSavedDraft();
-    renderServices();
-    renderMasters();
-    renderDates();
-    renderTimes();
-    updateSummary();
+    (async function initApp() {
+      loadSavedDraft();
+      await fetchRemoteConfig();
+      renderServices();
+      renderMasters();
+      renderDates();
+      await fetchAvailableSlots();
+      updateSummary();
 
-    setInterval(() => {
-      const prevTime = state.time;
-      syncSelectedTimeForCurrentDate();
-      renderTimes();
-      if (prevTime !== state.time) {
-        updateSummary();
-      }
-    }, 30000);
+      setInterval(() => {
+        fetchAvailableSlots();
+      }, 30000);
+    })();
   </script>
 </body>
 </html>
